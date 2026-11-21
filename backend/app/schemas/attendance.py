@@ -1,5 +1,5 @@
 from datetime import date, datetime, time
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, model_validator
 
@@ -148,6 +148,8 @@ class RecordOut(ORMModel):
     early_leave_minutes: int
     worked_minutes: int | None
     credit: float = Field(description="Số công của ngày (0 khi thiếu check-out / ngày nghỉ)")
+    ot_minutes: int = Field(description="Số phút OT: giờ có mặt trong khung OT đã duyệt, trừ nghỉ trưa")
+    ot_credit: float = Field(description="Công OT (đã nhân hệ số x2); tổng công của ngày = credit + ot_credit")
     source: str
     note: str | None
     adjusted_by: int | None
@@ -170,6 +172,7 @@ class TodayOut(BaseModel):
     shift: ShiftOut
     schedule: ShiftDay | None = Field(description="Lịch hôm nay theo ca; null = ngày nghỉ")
     record: RecordOut | None
+    ot: "OtRequestOut | None" = Field(default=None, description="Đơn OT hôm nay (đang chờ duyệt / đã duyệt)")
     can_check_in: bool
     can_check_out: bool
 
@@ -191,7 +194,10 @@ class MonthOut(BaseModel):
     missing_checkout_count: int
     absent_days: int
     worked_minutes: int
-    credit: float = Field(description="Số công thực tế")
+    credit: float = Field(description="Số công thực tế (không gồm OT)")
+    ot_minutes: int = Field(description="Tổng số phút OT")
+    ot_credit: float = Field(description="Tổng công OT (đã nhân hệ số x2)")
+    total_credit: float = Field(description="Tổng công = công thực tế + công OT")
     expected_credit: float = Field(description="Số công chuẩn của các ngày làm việc tính tới hôm nay")
 
 
@@ -226,7 +232,10 @@ class SummaryRow(BaseModel):
     missing_checkout_count: int
     absent_days: int
     worked_minutes: int
-    credit: float = Field(description="Số công thực tế")
+    credit: float = Field(description="Số công thực tế (không gồm OT)")
+    ot_minutes: int = Field(description="Tổng số phút OT")
+    ot_credit: float = Field(description="Tổng công OT (đã nhân hệ số x2)")
+    total_credit: float = Field(description="Tổng công = công thực tế + công OT")
     expected_credit: float = Field(description="Số công chuẩn của các ngày làm việc tính tới hôm nay")
 
 
@@ -251,3 +260,55 @@ class UserShiftOut(BaseModel):
     user_id: int
     assigned_shift_id: int | None
     shift: ShiftBrief
+
+
+# ---------------------------------------------------------------- Làm thêm giờ (OT)
+
+OtStatus = Literal["pending", "approved", "rejected", "cancelled"]
+
+
+class OtRequestCreate(BaseModel):
+    """Đăng ký OT cho một ngày T7 / CN: khung giờ không trùng giờ làm của ca (T7 ca Hành chính: từ 12:00)."""
+
+    work_date: date
+    start_time: time = Field(description="Giờ bắt đầu OT (giờ Việt Nam)")
+    end_time: time = Field(description="Giờ kết thúc OT")
+    reason: str = Field(min_length=3, max_length=500, description="Việc cần làm thêm")
+
+    @model_validator(mode="after")
+    def _check_times(self):
+        if not self.start_time < self.end_time:
+            raise ValueError("Giờ kết thúc OT phải sau giờ bắt đầu")
+        return self
+
+
+class OtApprove(BaseModel):
+    note: str | None = Field(default=None, max_length=500)
+
+
+class OtReject(BaseModel):
+    note: str = Field(min_length=3, max_length=500, description="Lý do từ chối (bắt buộc)")
+
+
+class OtRequestOut(ORMModel):
+    id: int
+    user_id: int
+    user: UserBrief | None = None
+    work_date: date
+    start_time: time
+    end_time: time
+    multiplier: float = Field(description="Hệ số công OT (2 = x2 công)")
+    reason: str
+    status: OtStatus
+    reviewed_by: int | None
+    reviewer: UserBrief | None = None
+    reviewed_at: datetime | None
+    review_note: str | None
+    created_at: datetime
+    planned_minutes: int = Field(default=0, description="Số phút OT nếu làm đủ khung (trừ nghỉ trưa)")
+    planned_credit: float = Field(default=0, description="Công OT nếu làm đủ khung (đã nhân hệ số)")
+    ot_minutes: int | None = Field(default=None, description="Số phút OT thực tế theo bản ghi chấm công (đơn đã duyệt)")
+    ot_credit: float | None = Field(default=None, description="Công OT thực tế (đơn đã duyệt, đã check-out)")
+
+
+TodayOut.model_rebuild()  # TodayOut.ot tham chiếu OtRequestOut khai báo phía dưới

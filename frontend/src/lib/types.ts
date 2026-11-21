@@ -74,6 +74,8 @@ export type AttendanceEvent = S["EventOut"];
 export type MyIp = S["MyIpOut"];
 export type AttendanceShift = S["ShiftOut"];
 export type AttendanceShiftDay = S["ShiftDay"];
+export type AttendanceOtRequest = S["OtRequestOut"];
+export type AttendanceOtStatus = AttendanceOtRequest["status"];
 
 export type LlmProviderKey = S["ProviderKeyOut"];
 export type LlmProvider = S["ProviderOut"];

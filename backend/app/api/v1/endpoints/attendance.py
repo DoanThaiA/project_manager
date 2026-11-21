@@ -1,4 +1,5 @@
-"""Chấm công theo IP mạng công ty: check-in / check-out chỉ được chấp nhận từ IP văn phòng (docs/ATTENDANCE.md)."""
+"""Chấm công theo IP mạng công ty: check-in / check-out chỉ được chấp nhận từ IP văn phòng (docs/ATTENDANCE.md).
+Kèm đăng ký làm thêm giờ (OT) chiều T7 / chủ nhật: duyệt rồi mới tính công OT (x2)."""
 
 import csv
 import io
@@ -10,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from sqlalchemy import and_, cast, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import CIDR
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import client_ip, get_current_user, has_permission, oauth2_scheme, require_permission
@@ -18,6 +20,7 @@ from app.db.session import get_db
 from app.models import (
     AttendanceEvent,
     AttendanceNetwork,
+    AttendanceOtRequest,
     AttendanceRecord,
     AttendanceShift,
     AttendanceShiftDay,
@@ -38,6 +41,11 @@ from app.schemas.attendance import (
     NetworkFromCurrentIp,
     NetworkOut,
     NetworkUpdate,
+    OtApprove,
+    OtReject,
+    OtRequestCreate,
+    OtRequestOut,
+    OtStatus,
     RecordCreate,
     RecordOut,
     RecordUpdate,
@@ -54,7 +62,10 @@ from app.schemas.attendance import (
 from app.schemas.common import Page
 from app.schemas.user import UserBrief
 from app.services.attendance import (
+    OT_MULTIPLIER,
     Shifts,
+    apply_ot,
+    approved_ot,
     at_time,
     flags,
     is_work_day,
@@ -63,6 +74,9 @@ from app.services.attendance import (
     match_network,
     network_of_ip,
     normalize_cidr,
+    ot_credit,
+    ot_error,
+    ot_planned_minutes,
     recompute,
     schedule_of,
     work_date_of,
@@ -158,6 +172,9 @@ def _tally(
         "absent": set(absent),
         "worked_minutes": sum(r.worked_minutes or 0 for r in records),
         "credit": float(sum(r.credit for r in records)),
+        "ot_minutes": sum(r.ot_minutes for r in records),
+        "ot_credit": float(sum(r.ot_credit for r in records)),
+        "total_credit": float(sum(r.credit + r.ot_credit for r in records)),
         "expected_credit": expected_credit,
     }
 
@@ -238,6 +255,13 @@ async def my_today(
     # Đã chấm thì hiện ca ghi trên bản ghi hôm nay, chưa chấm thì ca hiện tại của user
     shift = shifts.of_record(record) if record else shifts.of_user(user)
     sched = schedule_of(shift, day)
+    ot = await db.scalar(
+        select(AttendanceOtRequest).where(
+            AttendanceOtRequest.user_id == user.id,
+            AttendanceOtRequest.work_date == day,
+            AttendanceOtRequest.status.in_(("pending", "approved")),
+        )
+    )
     return TodayOut(
         work_date=day,
         is_work_day=sched is not None,
@@ -246,6 +270,7 @@ async def my_today(
         shift=ShiftOut.model_validate(shift),
         schedule=ShiftDay.model_validate(sched) if sched else None,
         record=await _record_out(db, record, day, shifts) if record else None,
+        ot=(await _ot_outs(db, [ot]))[0] if ot else None,
         can_check_in=network is not None and record is None,
         can_check_out=network is not None and record is not None,
     )
@@ -321,7 +346,7 @@ async def check_out(
     if body and body.note:
         record.note = body.note
     shifts = await load_shifts(db)
-    recompute(record, shifts.of_record(record))
+    recompute(record, shifts.of_record(record), await approved_ot(db, user.id, day))
     _log_event(db, request, user, "check_out", True, ip, network)
     await db.commit()
     return await _record_out(db, record, day, shifts)
@@ -594,7 +619,7 @@ async def assign_shift(
     target.attendance_shift_id = body.shift_id
     # Có hiệu lực từ hôm nay: đã chấm trước khi đổi ca thì tính lại công hôm nay theo ca mới
     if record := await _today_record(db, user_id, work_date_of(await _db_now(db))):
-        recompute(record, shifts.of_user(target))
+        recompute(record, shifts.of_user(target), await approved_ot(db, user_id, record.work_date))
     await db.commit()
     return UserShiftOut(
         user_id=user_id,
@@ -692,7 +717,7 @@ async def create_record(
         adjusted_reason=body.adjusted_reason,
     )
     _check_times(record)
-    recompute(record, shift)
+    recompute(record, shift, await approved_ot(db, body.user_id, body.work_date))
     db.add(record)
     await db.commit()
     return await _record_out(db, record, today, shifts)
@@ -719,7 +744,7 @@ async def update_record(
     shifts = await load_shifts(db)
     shift = _shift_by_id(shifts, body.shift_id) if body.shift_id else shifts.of_record(record)
     _check_times(record)
-    recompute(record, shift)
+    recompute(record, shift, await approved_ot(db, record.user_id, record.work_date))
     await db.commit()
     return await _record_out(db, record, work_date_of(await _db_now(db)), shifts)
 
@@ -735,6 +760,217 @@ async def delete_record(
         raise not_found("bản ghi chấm công")
     await db.delete(record)
     await db.commit()
+
+
+# ---------------------------------------------------------------- Làm thêm giờ (OT)
+
+
+async def _ot_outs(db: AsyncSession, requests: list[AttendanceOtRequest]) -> list[OtRequestOut]:
+    """Kèm người đăng ký / người duyệt, công OT nếu làm đủ khung, và công OT thực tế của đơn đã duyệt
+    (theo bản ghi chấm công của ngày đó)."""
+    if not requests:
+        return []
+    users = await _user_briefs(db, {r.user_id for r in requests} | {r.reviewed_by for r in requests if r.reviewed_by})
+    approved = [r for r in requests if r.status == "approved"]
+    records: dict[tuple[int, date], AttendanceRecord] = {}
+    if approved:
+        rows = await db.scalars(
+            select(AttendanceRecord).where(
+                AttendanceRecord.user_id.in_({r.user_id for r in approved}),
+                AttendanceRecord.work_date.in_({r.work_date for r in approved}),
+            )
+        )
+        records = {(x.user_id, x.work_date): x for x in rows}
+    outs = []
+    for r in requests:
+        planned = ot_planned_minutes(r.work_date, r.start_time, r.end_time)
+        rec = records.get((r.user_id, r.work_date)) if r.status == "approved" else None
+        outs.append(
+            OtRequestOut.model_validate(r).model_copy(
+                update={
+                    "user": users.get(r.user_id),
+                    "reviewer": users.get(r.reviewed_by) if r.reviewed_by else None,
+                    "planned_minutes": planned,
+                    "planned_credit": float(ot_credit(planned, r.multiplier)),
+                    "ot_minutes": rec.ot_minutes if rec else None,
+                    "ot_credit": float(rec.ot_credit) if rec else None,
+                }
+            )
+        )
+    return outs
+
+
+async def _get_ot(db: AsyncSession, request_id: int) -> AttendanceOtRequest:
+    ot = await db.get(AttendanceOtRequest, request_id, with_for_update=True)
+    if ot is None:
+        raise not_found("đơn OT")
+    return ot
+
+
+async def _apply_ot_to_day(db: AsyncSession, ot: AttendanceOtRequest) -> None:
+    """Đơn đổi trạng thái -> tính lại công OT của ngày đó nếu đã chấm (giữ nguyên công ngày thường).
+    Mỗi ngày chỉ có tối đa một đơn chờ / đã duyệt, nên đơn này không còn hiệu lực = ngày đó không có OT."""
+    if record := await _today_record(db, ot.user_id, ot.work_date, lock=True):
+        shifts = await load_shifts(db)
+        apply_ot(record, shifts.of_record(record), ot if ot.status == "approved" else None)
+
+
+@router.post(
+    "/ot-requests",
+    response_model=OtRequestOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Đăng ký OT (chiều T7 / chủ nhật)",
+    description=(
+        "Khung OT không được trùng giờ làm của ca trong ngày đó (T7 ca Hành chính: bắt đầu từ 12:00). Quản lý duyệt "
+        "rồi mới tính công: số giờ có mặt trong khung (trừ nghỉ trưa 12:00 - 13:30) / 8 x 2. Đăng ký được cho tháng "
+        "này và tháng trước (quên đăng ký trước khi làm)."
+    ),
+)
+async def create_ot_request(
+    body: OtRequestCreate,
+    user: User = Depends(require_permission("attendance.checkin")),
+    db: AsyncSession = Depends(get_db),
+):
+    today = work_date_of(await _db_now(db))
+    earliest = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
+    if body.work_date < earliest:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Chỉ đăng ký OT cho tháng này và tháng trước")
+    shifts = await load_shifts(db)
+    # Ngày đã chấm công thì theo ca ghi trên bản ghi, chưa chấm thì theo ca hiện tại
+    record = await _today_record(db, user.id, body.work_date)
+    shift = shifts.of_record(record) if record else shifts.of_user(user)
+    if error := ot_error(body.work_date, body.start_time, body.end_time, shift):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, error)
+    duplicate = HTTPException(
+        status.HTTP_409_CONFLICT,
+        f"Ngày {body.work_date:%d/%m} bạn đã có đơn OT đang chờ duyệt hoặc đã duyệt; muốn đổi giờ thì huỷ đơn cũ trước",
+    )
+    active = exists().where(
+        AttendanceOtRequest.user_id == user.id,
+        AttendanceOtRequest.work_date == body.work_date,
+        AttendanceOtRequest.status.in_(("pending", "approved")),
+    )
+    if await db.scalar(select(active)):
+        raise duplicate
+    ot = AttendanceOtRequest(user_id=user.id, **body.model_dump(), multiplier=OT_MULTIPLIER)
+    db.add(ot)
+    try:
+        await db.commit()
+    except IntegrityError as exc:  # hai request cùng lúc: unique index uq_attendance_ot_requests_active
+        await db.rollback()
+        raise duplicate from exc
+    return (await _ot_outs(db, [ot]))[0]
+
+
+@router.get("/ot-requests/me", response_model=list[OtRequestOut], summary="Đơn OT của tôi")
+async def my_ot_requests(
+    month: str | None = Query(default=None, pattern=MONTH_PATTERN, description="YYYY-MM; bỏ trống = tất cả"),
+    user: User = Depends(require_permission("attendance.checkin")),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = select(AttendanceOtRequest).where(AttendanceOtRequest.user_id == user.id)
+    if month:
+        stmt = stmt.where(AttendanceOtRequest.work_date.between(*_month_range(month)))
+    rows = await db.scalars(stmt.order_by(AttendanceOtRequest.work_date.desc(), AttendanceOtRequest.id.desc()))
+    return await _ot_outs(db, list(rows))
+
+
+@router.get("/ot-requests", response_model=Page[OtRequestOut], summary="Đơn OT của mọi người")
+async def list_ot_requests(
+    month: str | None = Query(default=None, pattern=MONTH_PATTERN, description="YYYY-MM (theo ngày OT)"),
+    status_: OtStatus | None = Query(default=None, alias="status"),
+    user_id: int | None = None,
+    page: int = Query(default=1, ge=1),
+    size: int = Query(default=50, ge=1, le=200),
+    _: User = Depends(require_permission("attendance.view")),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = select(AttendanceOtRequest)
+    if month:
+        stmt = stmt.where(AttendanceOtRequest.work_date.between(*_month_range(month)))
+    if status_:
+        stmt = stmt.where(AttendanceOtRequest.status == status_)
+    if user_id:
+        stmt = stmt.where(AttendanceOtRequest.user_id == user_id)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = await db.scalars(
+        stmt.order_by(AttendanceOtRequest.work_date.desc(), AttendanceOtRequest.id.desc())
+        .limit(size)
+        .offset((page - 1) * size)
+    )
+    return {"items": await _ot_outs(db, list(rows)), "total": total or 0, "page": page, "size": size}
+
+
+@router.post(
+    "/ot-requests/{request_id}/cancel",
+    response_model=OtRequestOut,
+    summary="Huỷ đơn OT của tôi",
+    description="Huỷ được đơn đang chờ duyệt, hoặc đơn đã duyệt cho ngày chưa tới.",
+)
+async def cancel_ot_request(
+    request_id: int,
+    user: User = Depends(require_permission("attendance.checkin")),
+    db: AsyncSession = Depends(get_db),
+):
+    ot = await _get_ot(db, request_id)
+    if ot.user_id != user.id:
+        raise not_found("đơn OT")
+    today = work_date_of(await _db_now(db))
+    if not (ot.status == "pending" or (ot.status == "approved" and ot.work_date > today)):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Chỉ huỷ được đơn đang chờ duyệt, hoặc đơn đã duyệt cho ngày chưa tới"
+        )
+    ot.status = "cancelled"
+    await _apply_ot_to_day(db, ot)
+    await db.commit()
+    return (await _ot_outs(db, [ot]))[0]
+
+
+@router.post(
+    "/ot-requests/{request_id}/approve",
+    response_model=OtRequestOut,
+    summary="Duyệt đơn OT",
+    description="Ngày OT đã chấm công thì công OT được tính ngay; chưa chấm thì tính lúc check-out.",
+)
+async def approve_ot_request(
+    request_id: int,
+    body: OtApprove | None = None,
+    admin: User = Depends(require_permission("attendance.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    ot = await _get_ot(db, request_id)
+    if ot.status != "pending":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Đơn OT này đã được xử lý")
+    if ot.user_id == admin.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Không tự duyệt đơn OT của mình")
+    ot.status, ot.reviewed_by, ot.reviewed_at = "approved", admin.id, await _db_now(db)
+    ot.review_note = body.note if body else None
+    await _apply_ot_to_day(db, ot)
+    await db.commit()
+    return (await _ot_outs(db, [ot]))[0]
+
+
+@router.post(
+    "/ot-requests/{request_id}/reject",
+    response_model=OtRequestOut,
+    summary="Từ chối đơn OT (bắt buộc lý do)",
+    description="Từ chối được cả đơn đã duyệt (thu hồi): công OT của ngày đó về 0.",
+)
+async def reject_ot_request(
+    request_id: int,
+    body: OtReject,
+    admin: User = Depends(require_permission("attendance.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    ot = await _get_ot(db, request_id)
+    if ot.status not in ("pending", "approved"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Đơn OT này đã bị từ chối hoặc đã huỷ")
+    if ot.user_id == admin.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Không tự xử lý đơn OT của mình")
+    ot.status, ot.reviewed_by, ot.reviewed_at, ot.review_note = "rejected", admin.id, await _db_now(db), body.note
+    await _apply_ot_to_day(db, ot)
+    await db.commit()
+    return (await _ot_outs(db, [ot]))[0]
 
 
 # ---------------------------------------------------------------- Tổng hợp
@@ -816,6 +1052,9 @@ async def export_summary(
             "Giờ làm",
             "Công chuẩn",
             "Công",
+            "Giờ OT",
+            "Công OT (x2)",
+            "Tổng công",
         ]
     )
     for r in data.rows:
@@ -835,6 +1074,9 @@ async def export_summary(
                 round(r.worked_minutes / 60, 1),
                 r.expected_credit,
                 r.credit,
+                round(r.ot_minutes / 60, 1),
+                r.ot_credit,
+                r.total_credit,
             ]
         )
     # BOM để Excel nhận đúng UTF-8 (tiếng Việt có dấu)

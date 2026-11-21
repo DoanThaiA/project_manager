@@ -6,7 +6,7 @@ import { vi } from "date-fns/locale";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useState } from "react";
 
-import { AttendanceCard, DayLabel, RecordBadges, fmtCredit, fmtMinutes, fmtTime } from "@/components/attendance";
+import { AttendanceCard, DayLabel, MyOtCard, RecordBadges, fmtCredit, fmtMinutes, fmtTime } from "@/components/attendance";
 import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
 import { Card, PageHeader, Spinner, Stat, Table } from "@/components/ui/misc";
@@ -33,8 +33,13 @@ export default function MyAttendancePage() {
 
       {offset === 0 && <AttendanceCard />}
 
-      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
-        <Stat label="Công" value={m ? fmtCredit(m.credit) : "—"} sub={m && `chuẩn ${fmtCredit(m.expected_credit)}`} />
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8">
+        <Stat
+          label="Tổng công"
+          value={m ? fmtCredit(m.total_credit) : "—"}
+          sub={m && `chuẩn ${fmtCredit(m.expected_credit)}${m.ot_credit > 0 ? ` · gồm OT ${fmtCredit(m.ot_credit)}` : ""}`}
+        />
+        <Stat label="OT (x2)" value={m ? `+${fmtCredit(m.ot_credit)}` : "—"} sub={m && `công · ${fmtMinutes(m.ot_minutes)}`} />
         <Stat label="Ngày có mặt" value={m?.present_days ?? "—"} />
         <Stat label="Đi muộn" value={m?.late_count ?? "—"} sub="lần" />
         <Stat label="Về sớm" value={m?.early_leave_count ?? "—"} sub="lần" />
@@ -42,6 +47,8 @@ export default function MyAttendancePage() {
         <Stat label="Vắng" value={m?.absent_days ?? "—"} sub="ngày làm việc" />
         <Stat label="Tổng giờ làm" value={m ? fmtMinutes(m.worked_minutes) : "—"} />
       </div>
+
+      <MyOtCard month={month} />
 
       <Card>
         <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
@@ -87,7 +94,12 @@ export default function MyAttendancePage() {
                       <td className="tabular-nums">{fmtTime(d.record?.check_in_at)}</td>
                       <td className="tabular-nums">{fmtTime(d.record?.check_out_at)}</td>
                       <td className="tabular-nums">{fmtMinutes(d.record?.worked_minutes)}</td>
-                      <td className="tabular-nums">{d.record ? fmtCredit(d.record.credit) : "—"}</td>
+                      <td className="tabular-nums">
+                        {d.record ? fmtCredit(d.record.credit) : "—"}
+                        {!!d.record?.ot_credit && (
+                          <span className="ml-1 font-medium text-violet-700">+{fmtCredit(d.record.ot_credit)} OT</span>
+                        )}
+                      </td>
                       <td>
                         {d.record ? (
                           <RecordBadges record={d.record} />
@@ -96,7 +108,7 @@ export default function MyAttendancePage() {
                         ) : (
                           <span className="text-ink-3">—</span>
                         )}
-                        {d.record && !d.is_work_day && (
+                        {d.record && !d.is_work_day && !d.record.ot_minutes && (
                           <Badge tone="violet" className="ml-1">
                             Ngoài ngày làm việc
                           </Badge>

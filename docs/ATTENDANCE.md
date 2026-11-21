@@ -1,6 +1,6 @@
 # Chấm công theo IP mạng công ty
 
-> Trạng thái: **đã triển khai** (migration `0013`). API `/api/v1/attendance`, trang *Chấm công của tôi*
+> Trạng thái: **đã triển khai** (migration `0013`; ca làm việc `0014`; đăng ký OT `0017`). API `/api/v1/attendance`, trang *Chấm công của tôi*
 > (`/attendance`) và *Quản trị › Chấm công* (`/admin/attendance`). Đưa lên server: mục 6.
 
 Nhân viên bấm **Check-in / Check-out** trên web (máy tính hoặc điện thoại). Server tự lấy IP của request
@@ -23,7 +23,8 @@ Phạm vi:
 
 - **Ca làm việc gán cho từng user**, lịch riêng cho từng thứ (mục 2.2): có sẵn *Hành chính* (mặc định,
   T2 – T6 08:00 – 17:30, T7 08:00 – 12:00) và *Ca sáng* (T2 – T6 08:00 – 12:00); quản lý thêm / sửa ca được.
-  Tính **công**: T2 – T6 1 công (cả ca sáng), T7 0,5 công. Mỗi ngày chỉ chấm **2 lần: lúc đến (check-in) và lúc
+  Tính **công**: T2 – T6 1 công (cả ca sáng), T7 0,5 công. **Đăng ký OT** chiều T7 / chủ nhật, quản lý duyệt,
+  giờ OT tính **x2 công** cộng vào tổng công (mục 2.6). Mỗi ngày chỉ chấm **2 lần: lúc đến (check-in) và lúc
   về (check-out)**.
 - Chấm công **theo từng user**: bản ghi gắn với `users.id`. Ai có quyền `attendance.checkin` thì chấm được.
   **Không dùng bảng `companies`** (LMS), không tách cấu hình hay báo cáo theo công ty.
@@ -261,6 +262,69 @@ INSERT INTO roles (code, name, scope, is_builtin, description) VALUES
 Tài khoản khách hàng (`CUSTOMER`) và tài khoản bot (`bot.n8n`) không có `attendance.checkin`. Admin chỉnh
 thêm được ở **Vai trò & quyền**.
 
+### 2.6 Đăng ký làm thêm giờ (OT): chiều T7 và chủ nhật, x2 công (migration `0017`)
+
+Nhân viên đăng ký trước khung giờ OT, quản lý duyệt rồi giờ OT mới được cộng vào công với hệ số **x2**
+(200% lương, mức tối thiểu cho làm thêm vào ngày nghỉ hằng tuần):
+
+```
+Nhân viên đăng ký (ngày, giờ từ – đến, việc làm thêm) ─► pending ─┬─► approved ─► công OT tính theo giờ có mặt
+                                                                  ├─► rejected (bắt buộc lý do; thu hồi được cả đơn đã duyệt)
+                                     nhân viên tự huỷ ────────────┴─► cancelled
+```
+
+```sql
+CREATE TABLE attendance_ot_requests (
+    id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id      bigint       NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    work_date    date         NOT NULL,
+    start_time   time         NOT NULL,
+    end_time     time         NOT NULL,
+    multiplier   numeric(3,2) NOT NULL DEFAULT 2,       -- hệ số lúc đăng ký; đổi chính sách không làm sai đơn cũ
+    reason       text         NOT NULL,
+    status       varchar(10)  NOT NULL DEFAULT 'pending', -- pending | approved | rejected | cancelled
+    reviewed_by  bigint REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at  timestamptz,
+    review_note  text,                                  -- bắt buộc khi rejected
+    ...
+);
+CREATE UNIQUE INDEX uq_attendance_ot_requests_active ON attendance_ot_requests(user_id, work_date)
+    WHERE status IN ('pending', 'approved');           -- mỗi người mỗi ngày một đơn còn hiệu lực
+ALTER TABLE attendance_records
+    ADD COLUMN ot_minutes int NOT NULL DEFAULT 0,       -- phút có mặt trong khung OT đã duyệt, trừ nghỉ trưa
+    ADD COLUMN ot_credit numeric(4,2) NOT NULL DEFAULT 0; -- công OT (đã nhân hệ số)
+```
+
+Quy tắc đăng ký (kiểm tra ở API, sai trả 422 kèm thông báo):
+
+- Chỉ ngày **thứ 7 và chủ nhật**. Khung OT **không trùng giờ làm của ca** trong ngày đó: T7 ca *Hành chính*
+  (08:00 – 12:00) thì OT bắt đầu từ 12:00 (thường 13:30 – 17:30); CN và T7 của *Ca sáng* (nghỉ) đăng ký cả ngày được.
+- Đăng ký được cho **tháng này và tháng trước** (quên đăng ký trước khi làm) và các ngày sắp tới.
+- Đã có đơn chờ duyệt / đã duyệt cho ngày đó → 409; muốn đổi giờ thì huỷ đơn cũ rồi đăng ký lại.
+- Người duyệt (`attendance.manage`) **không tự duyệt / từ chối đơn của mình**.
+- Nhân viên tự huỷ được đơn chờ duyệt, hoặc đơn đã duyệt cho ngày chưa tới.
+
+Tính **công OT** (`services/attendance.py`):
+
+```
+ot_minutes = phút có mặt trong [giờ bắt đầu OT, giờ kết thúc OT] - phần trùng nghỉ trưa 12:00 – 13:30
+ot_credit  = ot_minutes / 480 × multiplier          (1 công = 8 giờ, làm tròn 2 chữ số)
+tổng công  = credit (công ngày thường) + ot_credit
+```
+
+| Ví dụ (đơn đã duyệt) | Có mặt | Công ngày thường | Công OT | Tổng |
+|---|---|---|---|---|
+| Chiều T7 13:30 – 17:30 | 08:00 → 17:35 | 0,5 | 4 giờ × 2 = **1** | 1,5 |
+| Chiều T7 13:30 – 17:30 | 08:00 → 15:30 | 0,5 | 2 giờ × 2 = 0,5 | 1 |
+| Cả ngày CN 08:00 – 17:30 | 08:00 → 17:30 | 0 | 8 giờ × 2 = **2** | 2 |
+| Cả ngày CN 08:00 – 17:30 | 08:10 → 16:30 | 0 | 6h50 × 2 = 1,71 | 1,71 |
+
+- Ngày OT vẫn **check-in / check-out bằng mạng công ty** như ngày thường (một bản ghi mỗi ngày; T7 làm cả ngày thì
+  check-out lúc xong OT). Vào muộn / về sớm **trong số phút cho phép của ca** vẫn tính đủ khung.
+- Thiếu check-out hoặc đơn chưa duyệt → công OT = 0. Duyệt sau khi đã chấm → công OT được tính ngay;
+  từ chối / thu hồi / huỷ → công OT của ngày đó về 0 (công ngày thường giữ nguyên). Admin sửa giờ vào / về → tính lại.
+- Mỗi thay đổi đơn OT ghi vào nhật ký hệ thống (`fn_audit_log`, entity `attendance_ot_requests`).
+
 ## 3. API `/api/v1/attendance`
 
 File mới `endpoints/attendance.py`, `schemas/attendance.py`, `models/attendance.py`,
@@ -324,6 +388,21 @@ không tạo hai bản ghi.
 | `GET /summary/export?month=` | view | CSV UTF-8 có BOM (mở thẳng bằng Excel) |
 | `GET /events?user_id&accepted` | manage | Log thô, xem các lần bị từ chối |
 
+### 3.3 Làm thêm giờ (OT)
+
+| Endpoint | Quyền | Mô tả |
+|---|---|---|
+| `POST /ot-requests` | checkin | Body `{ work_date, start_time, end_time, reason }`: đăng ký OT cho mình (mục 2.6). Trả kèm `planned_minutes` / `planned_credit` (công nếu làm đủ khung) |
+| `GET /ot-requests/me?month=` | checkin | Đơn OT của tôi; đơn đã duyệt kèm `ot_minutes` / `ot_credit` thực tế |
+| `POST /ot-requests/{id}/cancel` | checkin | Huỷ đơn của mình: đang chờ duyệt, hoặc đã duyệt cho ngày chưa tới |
+| `GET /ot-requests?month&status&user_id` | view | Đơn OT của mọi người, phân trang |
+| `POST /ot-requests/{id}/approve` | manage | Body `{ note? }`. Tính công OT ngay nếu ngày đó đã chấm |
+| `POST /ot-requests/{id}/reject` | manage | Body `{ note }` bắt buộc. Từ chối đơn chờ, hoặc thu hồi đơn đã duyệt (công OT về 0) |
+
+`RecordOut` có thêm `ot_minutes`, `ot_credit`; `MonthOut` / `SummaryRow` có `ot_minutes`, `ot_credit`,
+`total_credit` (= `credit` + `ot_credit`); `TodayOut.ot` là đơn OT hôm nay. CSV tổng hợp có thêm cột *Giờ OT*,
+*Công OT (x2)*, *Tổng công*.
+
 ## 4. Giao diện
 
 ### 4.1 Nhân viên
@@ -334,13 +413,17 @@ không tạo hai bản ghi.
   - Dòng nhỏ: *Mạng: VP Hà Nội · IP 113.161.10.20*. Ngoài mạng thì hiện cảnh báo vàng và khoá nút.
 - **`/attendance`** (menu *Chấm công của tôi*): lịch tháng, mỗi ngày tô màu theo trạng thái (đúng giờ / muộn /
   về sớm / thiếu check-out / vắng); tổng số ngày công và số lần đi muộn trong tháng.
+  Thẻ **Làm thêm giờ (OT)**: nút *Đăng ký OT* (chọn nhanh Chiều T7 / Sáng CN / Chiều CN / Cả ngày CN, hiện số công
+  dự kiến), danh sách đơn trong tháng kèm trạng thái, lý do từ chối, công OT thực tế; huỷ đơn. Ô *Tổng công* gồm OT.
+- Thẻ chấm công hôm nay hiện *OT hôm nay 13:30–17:30 · Đã duyệt* nếu có đơn.
 
 ### 4.2 Quản lý (`/admin/attendance`, menu *Chấm công*, `perm: "attendance.view"`)
 
 | Tab | Nội dung |
 |---|---|
 | Bảng công | Lọc theo tháng / người / trạng thái; sửa giờ, thêm công (bắt buộc nhập lý do); xuất CSV |
-| Tổng hợp tháng | Bảng theo người (kèm ca, công thực tế / công chuẩn), số liệu như `GET /summary` |
+| Tổng hợp tháng | Bảng theo người (kèm ca, công thực tế / công chuẩn, OT x2, tổng công), số liệu như `GET /summary` |
+| Đăng ký OT | Đơn OT (mặc định: chờ duyệt của mọi tháng; số đơn chờ hiện trên tên tab); **Duyệt**, **Từ chối** / **Thu hồi** (bắt buộc lý do) với `attendance.manage` |
 | Ca làm việc | Danh sách ca; form sửa ca là bảng 7 ngày (làm / nghỉ, giờ vào / về, nghỉ trưa, 1 hoặc 0,5 công); **phân ca cho từng nhân viên** |
 | Mạng công ty | Danh sách CIDR, bật / tắt; nút **Thêm IP tôi đang dùng** (bấm khi đang ở văn phòng) |
 | Lần bị từ chối | Log `attendance_events` có `accepted = false` |
@@ -410,6 +493,7 @@ Kiểm tra IP chứng minh **thiết bị đang dùng mạng công ty**, không 
 Ngoài phạm vi MVP, làm ở giai đoạn 2:
 
 - Đơn giải trình (quên chấm, đi công tác, làm ngoài văn phòng) và luồng duyệt.
+- OT ngày thường (x1,5) và ngày lễ (x3); Telegram báo quản lý khi có đơn OT mới.
 - Ngày lễ, nghỉ phép (trừ vào công chuẩn).
 - Telegram nhắc khi chưa check-in sau giờ vào (dùng worker thông báo có sẵn).
 - Tool MCP `attendance_summary` cho ban lãnh đạo; so giờ công với giờ log công việc.
@@ -430,3 +514,5 @@ Ngoài phạm vi MVP, làm ở giai đoạn 2:
 | `frontend/src/app/(app)/attendance/page.tsx`, `frontend/src/app/(app)/admin/attendance/page.tsx` | Trang mới |
 | `frontend/src/components/app-shell.tsx`, `frontend/src/lib/api-schema.d.ts` | Menu, kiểu API |
 | `docs/DEPLOY.md` (mục 6), `README.md` | Cấu hình nginx, bảng trang / API |
+| `backend/migrations/versions/0017_attendance_ot.py`, `backend/tests/test_attendance_ot.py` | Đăng ký OT (mục 2.6, 3.3) + test |
+| `frontend/src/components/attendance.tsx` | Form đăng ký OT, thẻ OT của tôi, nhãn trạng thái / OT |

@@ -98,11 +98,11 @@ Frontend chạy phía client sau đăng nhập (JWT trong localStorage). Ẩn/hi
 | `…/crm` | CRM: khách liên hệ qua Gmail (n8n gửi về), trạng thái theo dõi, người phụ trách, ghi chú, các email đã nhận |
 | `…/members`, `…/activity` | Thành viên & vai trò, nhật ký thay đổi |
 | `/timesheet` | Bảng giờ theo tuần của tôi |
-| `/attendance` | Chấm công của tôi: check-in / check-out từ mạng công ty, lịch công tháng |
+| `/attendance` | Chấm công của tôi: check-in / check-out từ mạng công ty, lịch công tháng, đăng ký OT (chiều T7 / CN, x2 công) |
 | `/customers` | Khách hàng & người liên hệ |
 | `/admin/users`, `/admin/roles`, `/admin/activity` | Người dùng, ma trận phân quyền, nhật ký hệ thống |
 | `/admin/llm` | AI Gateway: sử dụng & chi phí, key dự án (hạn mức), nhà cung cấp (động), key nhà cung cấp, model & giá |
-| `/admin/attendance` | Chấm công: bảng công (thêm / sửa có lý do), tổng hợp tháng + công + CSV, ca làm việc (lịch theo thứ) + phân ca, mạng công ty, lần bị từ chối |
+| `/admin/attendance` | Chấm công: bảng công (thêm / sửa có lý do), tổng hợp tháng + công + OT + CSV, duyệt đăng ký OT, ca làm việc (lịch theo thứ) + phân ca, mạng công ty, lần bị từ chối |
 
 ## API (`/api/v1`)
 
@@ -119,7 +119,7 @@ Xác thực bằng JWT Bearer: `POST /auth/login` (form `username`, `password`) 
 | Yêu cầu KH | `/projects/{pid}/requirements`, `POST …/{rid}/status`, `GET …/{rid}/history`, `GET …/{rid}/activity`, `…/{rid}/comments` |
 | Backlog | `/projects/{pid}/work-items` (lọc `backlog=true`, `sprint_id`, `status`, `assignee_id` = công việc có người này trong danh sách phụ trách…) |
 | Log công việc | `/projects/{pid}/work-logs`, `GET /me/work-logs` |
-| Chấm công | `POST /attendance/check-in` `/check-out`, `GET /attendance/me/today`, `GET /attendance/me/records?month=`, `GET /attendance/my-ip`, `/attendance/shifts`, `PUT /attendance/users/{id}/shift`, `/attendance/networks` (+ `POST …/current-ip`), `/attendance/records`, `GET /attendance/summary` (+ `/export`), `GET /attendance/events` |
+| Chấm công | `POST /attendance/check-in` `/check-out`, `GET /attendance/me/today`, `GET /attendance/me/records?month=`, `GET /attendance/my-ip`, `/attendance/shifts`, `PUT /attendance/users/{id}/shift`, `/attendance/networks` (+ `POST …/current-ip`), `/attendance/records`, `GET /attendance/summary` (+ `/export`), `GET /attendance/events`, `/attendance/ot-requests` (+ `/me`, `POST …/{id}/approve` `/reject` `/cancel`) |
 | AI Gateway (quản trị) | `/llm/providers`, `/llm/provider-keys` (+ `/{id}/test`), `/llm/models`, `/llm/client-keys` (+ `/{id}/revoke`), `GET /llm/usage/summary`, `GET /llm/usage/logs` |
 | CRM | `POST /projects/{pid}/crm/emails/ingest` (n8n), `GET /projects/{pid}/crm/stats`, `/projects/{pid}/crm/contacts`, `GET/PATCH/DELETE …/contacts/{id}`, `GET /projects/{pid}/crm/emails` (lọc `contact_id`, `inquiry_type`, ngày), `GET/DELETE …/emails/{id}` |
 | Báo cáo & nhật ký | `GET /projects/{pid}/reports/summary`, `GET /projects/{pid}/reports/work-logs?group_by=user\|date\|activity_type\|work_item\|sprint`, `GET /projects/{pid}/activity-logs`, `GET /activity-logs` |

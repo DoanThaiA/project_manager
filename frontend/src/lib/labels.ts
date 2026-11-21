@@ -162,6 +162,7 @@ export const ENTITY_LABEL: Record<string, string> = {
   crm_contacts: "Khách liên hệ (CRM)",
   attendance_networks: "Mạng chấm công",
   attendance_records: "Bảng công",
+  attendance_ot_requests: "Đăng ký OT",
   llm_provider_keys: "Key nhà cung cấp AI",
   llm_client_keys: "Key AI của dự án",
   llm_models: "Model AI",

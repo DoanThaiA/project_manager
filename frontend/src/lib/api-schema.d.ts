@@ -611,6 +611,104 @@ export interface paths {
         patch: operations["update_record_api_v1_attendance_records__record_id__patch"];
         trace?: never;
     };
+    "/api/v1/attendance/ot-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Đơn OT của mọi người */
+        get: operations["list_ot_requests_api_v1_attendance_ot_requests_get"];
+        put?: never;
+        /**
+         * Đăng ký OT (chiều T7 / chủ nhật)
+         * @description Khung OT không được trùng giờ làm của ca trong ngày đó (T7 ca Hành chính: bắt đầu từ 12:00). Quản lý duyệt rồi mới tính công: số giờ có mặt trong khung (trừ nghỉ trưa 12:00 - 13:30) / 8 x 2. Đăng ký được cho tháng này và tháng trước (quên đăng ký trước khi làm).
+         */
+        post: operations["create_ot_request_api_v1_attendance_ot_requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/attendance/ot-requests/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Đơn OT của tôi */
+        get: operations["my_ot_requests_api_v1_attendance_ot_requests_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/attendance/ot-requests/{request_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Huỷ đơn OT của tôi
+         * @description Huỷ được đơn đang chờ duyệt, hoặc đơn đã duyệt cho ngày chưa tới.
+         */
+        post: operations["cancel_ot_request_api_v1_attendance_ot_requests__request_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/attendance/ot-requests/{request_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Duyệt đơn OT
+         * @description Ngày OT đã chấm công thì công OT được tính ngay; chưa chấm thì tính lúc check-out.
+         */
+        post: operations["approve_ot_request_api_v1_attendance_ot_requests__request_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/attendance/ot-requests/{request_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Từ chối đơn OT (bắt buộc lý do)
+         * @description Từ chối được cả đơn đã duyệt (thu hồi): công OT của ngày đó về 0.
+         */
+        post: operations["reject_ot_request_api_v1_attendance_ot_requests__request_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/attendance/summary": {
         parameters: {
             query?: never;
@@ -2782,9 +2880,24 @@ export interface components {
             worked_minutes: number;
             /**
              * Credit
-             * @description Số công thực tế
+             * @description Số công thực tế (không gồm OT)
              */
             credit: number;
+            /**
+             * Ot Minutes
+             * @description Tổng số phút OT
+             */
+            ot_minutes: number;
+            /**
+             * Ot Credit
+             * @description Tổng công OT (đã nhân hệ số x2)
+             */
+            ot_credit: number;
+            /**
+             * Total Credit
+             * @description Tổng công = công thực tế + công OT
+             */
+            total_credit: number;
             /**
              * Expected Credit
              * @description Số công chuẩn của các ngày làm việc tính tới hôm nay
@@ -2887,6 +3000,116 @@ export interface components {
          * @enum {string}
          */
         NotificationScope: "all" | "mine";
+        /** OtApprove */
+        OtApprove: {
+            /** Note */
+            note?: string | null;
+        };
+        /** OtReject */
+        OtReject: {
+            /**
+             * Note
+             * @description Lý do từ chối (bắt buộc)
+             */
+            note: string;
+        };
+        /**
+         * OtRequestCreate
+         * @description Đăng ký OT cho một ngày T7 / CN: khung giờ không trùng giờ làm của ca (T7 ca Hành chính: từ 12:00).
+         */
+        OtRequestCreate: {
+            /**
+             * Work Date
+             * Format: date
+             */
+            work_date: string;
+            /**
+             * Start Time
+             * Format: time
+             * @description Giờ bắt đầu OT (giờ Việt Nam)
+             */
+            start_time: string;
+            /**
+             * End Time
+             * Format: time
+             * @description Giờ kết thúc OT
+             */
+            end_time: string;
+            /**
+             * Reason
+             * @description Việc cần làm thêm
+             */
+            reason: string;
+        };
+        /** OtRequestOut */
+        OtRequestOut: {
+            /** Id */
+            id: number;
+            /** User Id */
+            user_id: number;
+            user?: components["schemas"]["UserBrief"] | null;
+            /**
+             * Work Date
+             * Format: date
+             */
+            work_date: string;
+            /**
+             * Start Time
+             * Format: time
+             */
+            start_time: string;
+            /**
+             * End Time
+             * Format: time
+             */
+            end_time: string;
+            /**
+             * Multiplier
+             * @description Hệ số công OT (2 = x2 công)
+             */
+            multiplier: number;
+            /** Reason */
+            reason: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "approved" | "rejected" | "cancelled";
+            /** Reviewed By */
+            reviewed_by: number | null;
+            reviewer?: components["schemas"]["UserBrief"] | null;
+            /** Reviewed At */
+            reviewed_at: string | null;
+            /** Review Note */
+            review_note: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Planned Minutes
+             * @description Số phút OT nếu làm đủ khung (trừ nghỉ trưa)
+             * @default 0
+             */
+            planned_minutes: number;
+            /**
+             * Planned Credit
+             * @description Công OT nếu làm đủ khung (đã nhân hệ số)
+             * @default 0
+             */
+            planned_credit: number;
+            /**
+             * Ot Minutes
+             * @description Số phút OT thực tế theo bản ghi chấm công (đơn đã duyệt)
+             */
+            ot_minutes?: number | null;
+            /**
+             * Ot Credit
+             * @description Công OT thực tế (đơn đã duyệt, đã check-out)
+             */
+            ot_credit?: number | null;
+        };
         /** Page[ActivityLogOut] */
         Page_ActivityLogOut_: {
             /** Items */
@@ -2935,6 +3158,17 @@ export interface components {
         Page_EventOut_: {
             /** Items */
             items: components["schemas"]["EventOut"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Size */
+            size: number;
+        };
+        /** Page[OtRequestOut] */
+        Page_OtRequestOut_: {
+            /** Items */
+            items: components["schemas"]["OtRequestOut"][];
             /** Total */
             total: number;
             /** Page */
@@ -3452,6 +3686,16 @@ export interface components {
              * @description Số công của ngày (0 khi thiếu check-out / ngày nghỉ)
              */
             credit: number;
+            /**
+             * Ot Minutes
+             * @description Số phút OT: giờ có mặt trong khung OT đã duyệt, trừ nghỉ trưa
+             */
+            ot_minutes: number;
+            /**
+             * Ot Credit
+             * @description Công OT (đã nhân hệ số x2); tổng công của ngày = credit + ot_credit
+             */
+            ot_credit: number;
             /** Source */
             source: string;
             /** Note */
@@ -4099,9 +4343,24 @@ export interface components {
             worked_minutes: number;
             /**
              * Credit
-             * @description Số công thực tế
+             * @description Số công thực tế (không gồm OT)
              */
             credit: number;
+            /**
+             * Ot Minutes
+             * @description Tổng số phút OT
+             */
+            ot_minutes: number;
+            /**
+             * Ot Credit
+             * @description Tổng công OT (đã nhân hệ số x2)
+             */
+            ot_credit: number;
+            /**
+             * Total Credit
+             * @description Tổng công = công thực tế + công OT
+             */
+            total_credit: number;
             /**
              * Expected Credit
              * @description Số công chuẩn của các ngày làm việc tính tới hôm nay
@@ -4161,6 +4420,8 @@ export interface components {
             /** @description Lịch hôm nay theo ca; null = ngày nghỉ */
             schedule: components["schemas"]["ShiftDay"] | null;
             record: components["schemas"]["RecordOut"] | null;
+            /** @description Đơn OT hôm nay (đang chờ duyệt / đã duyệt) */
+            ot?: components["schemas"]["OtRequestOut"] | null;
             /** Can Check In */
             can_check_in: boolean;
             /** Can Check Out */
@@ -6214,6 +6475,208 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecordOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_ot_requests_api_v1_attendance_ot_requests_get: {
+        parameters: {
+            query?: {
+                /** @description YYYY-MM (theo ngày OT) */
+                month?: string | null;
+                status?: ("pending" | "approved" | "rejected" | "cancelled") | null;
+                user_id?: number | null;
+                page?: number;
+                size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_OtRequestOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_ot_request_api_v1_attendance_ot_requests_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OtRequestCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OtRequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    my_ot_requests_api_v1_attendance_ot_requests_me_get: {
+        parameters: {
+            query?: {
+                /** @description YYYY-MM; bỏ trống = tất cả */
+                month?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OtRequestOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_ot_request_api_v1_attendance_ot_requests__request_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OtRequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_ot_request_api_v1_attendance_ot_requests__request_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OtApprove"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OtRequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_ot_request_api_v1_attendance_ot_requests__request_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OtReject"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OtRequestOut"];
                 };
             };
             /** @description Validation Error */

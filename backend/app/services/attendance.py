@@ -1,8 +1,8 @@
-"""Chấm công theo IP: so IP với mạng công ty, tính phút đi muộn / về sớm / giờ làm theo ca của user."""
+"""Chấm công theo IP: so IP với mạng công ty, tính phút đi muộn / về sớm / giờ làm theo ca của user, công OT."""
 
 import ipaddress
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi import HTTPException, status
 from sqlalchemy import cast, func, select
@@ -10,13 +10,26 @@ from sqlalchemy.dialects.postgresql import INET
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.models import AttendanceNetwork, AttendanceRecord, AttendanceShift, AttendanceShiftDay, User
+from app.models import (
+    AttendanceNetwork,
+    AttendanceOtRequest,
+    AttendanceRecord,
+    AttendanceShift,
+    AttendanceShiftDay,
+    User,
+)
 
 # Việt Nam không có giờ mùa hè: múi giờ cố định, không cần dữ liệu tzdata (Windows, image slim)
 VN_TZ = timezone(timedelta(hours=7))
 
 # Dải quá rộng thì cả một nhà mạng chấm được -> chặn
 MIN_PREFIX = {4: 24, 6: 48}
+
+# Làm thêm giờ (docs/ATTENDANCE.md mục 2.6): chỉ chiều T7 và chủ nhật, công OT x2 (200% lương ngày nghỉ hằng tuần)
+OT_WEEKDAYS = {6, 7}
+OT_MULTIPLIER = Decimal(2)
+MINUTES_PER_CREDIT = 480  # 1 công = 8 giờ (ca Hành chính 08:00 - 17:30, nghỉ trưa 1h30)
+OT_BREAK = (time(12), time(13, 30))  # nghỉ trưa không tính OT: OT cả ngày CN 08:00 - 17:30 = 8 giờ = 2 công
 
 
 def local(at: datetime) -> datetime:
@@ -62,9 +75,63 @@ def worked_minutes(day: date, check_in: datetime, check_out: datetime, sched: At
     return _minutes(total - max(overlap, timedelta(0)))
 
 
-def recompute(record: AttendanceRecord, shift: AttendanceShift) -> None:
+def _minutes_outside_break(day: date, begin: datetime, finish: datetime) -> int:
+    """Số phút trong [begin, finish] trừ phần trùng giờ nghỉ trưa OT_BREAK."""
+    if finish <= begin:
+        return 0
+    lunch = min(finish, at_time(day, OT_BREAK[1])) - max(begin, at_time(day, OT_BREAK[0]))
+    return _minutes(finish - begin - max(lunch, timedelta(0)))
+
+
+def ot_planned_minutes(day: date, start: time, end: time) -> int:
+    """Số phút OT của khung đăng ký nếu làm đủ (trừ nghỉ trưa)."""
+    return _minutes_outside_break(day, at_time(day, start), at_time(day, end))
+
+
+def ot_minutes(record: AttendanceRecord, ot: AttendanceOtRequest, shift: AttendanceShift) -> int:
+    """Phút có mặt trong khung OT đã duyệt, trừ nghỉ trưa; thiếu check-out = 0. Vào muộn / về sớm trong số
+    phút cho phép của ca vẫn tính đủ khung (như đi muộn trong số phút cho phép không bị tính là muộn)."""
+    if record.check_out_at is None:
+        return 0
+    day = record.work_date
+    start, end = at_time(day, ot.start_time), at_time(day, ot.end_time)
+    begin, finish = max(record.check_in_at, start), min(record.check_out_at, end)
+    if finish <= begin:
+        return 0
+    if begin - start <= timedelta(minutes=shift.late_grace_minutes):
+        begin = start
+    if end - finish <= timedelta(minutes=shift.early_grace_minutes):
+        finish = end
+    return _minutes_outside_break(day, begin, finish)
+
+
+def ot_credit(minutes: int, multiplier: Decimal) -> Decimal:
+    """Công OT = số giờ OT / 8 x hệ số: chiều T7 đủ 4 giờ x2 = 1 công, CN đủ 8 giờ x2 = 2 công."""
+    return (Decimal(minutes) * multiplier / MINUTES_PER_CREDIT).quantize(Decimal("0.01"), ROUND_HALF_UP)
+
+
+def ot_error(day: date, start: time, end: time, shift: AttendanceShift) -> str | None:
+    """Lý do khung OT không hợp lệ (None = hợp lệ): chỉ T7 / CN, không trùng giờ làm của ca, không nằm trọn
+    trong giờ nghỉ trưa."""
+    if day.isoweekday() not in OT_WEEKDAYS:
+        return "Chỉ đăng ký OT cho chiều thứ 7 và chủ nhật"
+    if not start < end:
+        return "Giờ kết thúc OT phải sau giờ bắt đầu"
+    sched = schedule_of(shift, day)
+    if sched and start < sched.end_time and sched.start_time < end:
+        return (
+            f"Khung OT trùng giờ làm của ca {shift.name} ({sched.start_time:%H:%M} - {sched.end_time:%H:%M}): "
+            f"hãy bắt đầu từ {sched.end_time:%H:%M}"
+        )
+    if ot_planned_minutes(day, start, end) == 0:
+        return "Khung OT nằm trọn trong giờ nghỉ trưa"
+    return None
+
+
+def recompute(record: AttendanceRecord, shift: AttendanceShift, ot: AttendanceOtRequest | None) -> None:
     """Tính lại số phút + số công từ giờ vào / ra hiện tại của bản ghi, theo lịch của ca trong ngày đó.
-    Công: có đủ giờ vào + giờ về trong ngày làm việc của ca thì được công của ngày (đi muộn / về sớm không trừ)."""
+    Công: có đủ giờ vào + giờ về trong ngày làm việc của ca thì được công của ngày (đi muộn / về sớm không trừ).
+    Công OT: theo đơn OT đã duyệt của ngày đó (`ot`, None = không có OT)."""
     sched = schedule_of(shift, record.work_date)
     record.shift_id = shift.id
     record.late_minutes = late_minutes(record.work_date, record.check_in_at, sched)
@@ -74,6 +141,24 @@ def recompute(record: AttendanceRecord, shift: AttendanceShift) -> None:
         record.early_leave_minutes = early_leave_minutes(record.work_date, record.check_out_at, sched)
         record.worked_minutes = worked_minutes(record.work_date, record.check_in_at, record.check_out_at, sched)
         record.credit = sched.credit if sched else Decimal(0)
+    apply_ot(record, shift, ot)
+
+
+def apply_ot(record: AttendanceRecord, shift: AttendanceShift, ot: AttendanceOtRequest | None) -> None:
+    """Chỉ tính lại phần OT (khi đơn OT được duyệt / từ chối / huỷ): giữ nguyên công ngày thường đã tính lúc chấm."""
+    record.ot_minutes = ot_minutes(record, ot, shift) if ot else 0
+    record.ot_credit = ot_credit(record.ot_minutes, ot.multiplier) if ot else Decimal(0)
+
+
+async def approved_ot(db: AsyncSession, user_id: int, day: date) -> AttendanceOtRequest | None:
+    """Đơn OT đã duyệt của user trong ngày (mỗi ngày tối đa một đơn còn hiệu lực)."""
+    return await db.scalar(
+        select(AttendanceOtRequest).where(
+            AttendanceOtRequest.user_id == user_id,
+            AttendanceOtRequest.work_date == day,
+            AttendanceOtRequest.status == "approved",
+        )
+    )
 
 
 def flags(record: AttendanceRecord, today: date, shift: AttendanceShift) -> dict[str, bool]:

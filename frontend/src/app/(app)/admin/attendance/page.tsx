@@ -3,10 +3,21 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { endOfMonth, format, parseISO } from "date-fns";
 import { vi } from "date-fns/locale";
-import { Download, Pencil, Plus, Star, Trash2, Wifi } from "lucide-react";
+import { Check, Download, Pencil, Plus, Star, Trash2, Wifi } from "lucide-react";
 import { useState } from "react";
 
-import { DayLabel, RecordBadges, fmtClock, fmtCredit, fmtMinutes, fmtSchedule, fmtTime } from "@/components/attendance";
+import {
+  DayLabel,
+  OT_STATUS,
+  OtStatusBadge,
+  RecordBadges,
+  fmtClock,
+  fmtCredit,
+  fmtMinutes,
+  fmtOtWindow,
+  fmtSchedule,
+  fmtTime,
+} from "@/components/attendance";
 import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/form";
@@ -18,6 +29,8 @@ import { useAuth } from "@/lib/auth";
 import type {
   AttendanceEvent,
   AttendanceNetwork,
+  AttendanceOtRequest,
+  AttendanceOtStatus,
   AttendanceRecord,
   AttendanceShift,
   AttendanceSummary,
@@ -27,7 +40,7 @@ import type {
 } from "@/lib/types";
 import { cn, fmtDateTime } from "@/lib/utils";
 
-type Tab = "records" | "summary" | "shifts" | "networks" | "events";
+type Tab = "records" | "summary" | "ot" | "shifts" | "networks" | "events";
 
 const FLAGS = { late: "Đi muộn", early_leave: "Về sớm", missing_checkout: "Thiếu check-out" } as const;
 const REASONS: Record<string, string> = {
@@ -69,10 +82,12 @@ export default function AttendanceAdminPage() {
   const summary = useSummary(month);
   const shifts = useShifts();
   const users = summary.data?.rows.map((r) => r.user) ?? [];
+  const pendingOt = usePendingOtCount(true);
 
   const tabs: [Tab, string][] = [
     ["records", "Bảng công"],
     ["summary", "Tổng hợp tháng"],
+    ["ot", pendingOt.data ? `Đăng ký OT (${pendingOt.data})` : "Đăng ký OT"],
     ...(manage
       ? ([
           ["shifts", "Ca làm việc"],
@@ -88,7 +103,7 @@ export default function AttendanceAdminPage() {
         title="Chấm công"
         description="Chấm công theo IP mạng công ty, theo ca của từng nhân viên"
         actions={
-          (tab === "records" || tab === "summary") && (
+          (tab === "records" || tab === "summary" || tab === "ot") && (
             <Input
               type="month"
               aria-label="Tháng"
@@ -122,6 +137,7 @@ export default function AttendanceAdminPage() {
           <RecordsTab month={month} users={users} shifts={shifts.data ?? []} manage={manage} />
         )}
         {tab === "summary" && <SummaryTab month={month} data={summary.data} loading={summary.isPending} />}
+        {tab === "ot" && <OtTab month={month} users={users} manage={manage} />}
         {tab === "shifts" && manage && (
           <ShiftsTab shifts={shifts.data} rows={summary.data?.rows ?? []} loading={shifts.isPending} />
         )}
@@ -250,7 +266,12 @@ function RecordsTab({
                   <td className="tabular-nums">{fmtTime(r.check_in_at)}</td>
                   <td className="tabular-nums">{fmtTime(r.check_out_at)}</td>
                   <td className="tabular-nums">{fmtMinutes(r.worked_minutes)}</td>
-                  <td className="tabular-nums">{fmtCredit(r.credit)}</td>
+                  <td className="tabular-nums">
+                    {fmtCredit(r.credit)}
+                    {r.ot_credit > 0 && (
+                      <span className="block text-xs font-medium whitespace-nowrap text-violet-700">+{fmtCredit(r.ot_credit)} OT</span>
+                    )}
+                  </td>
                   <td>
                     <RecordBadges record={r} />
                   </td>
@@ -457,7 +478,9 @@ function SummaryTab({ month, data, loading }: { month: string; data?: Attendance
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 text-sm text-ink-3">
-        <span>{data?.rows.length ?? 0} nhân viên · ngày làm việc / vắng tính theo ca của từng người</span>
+        <span>
+          {data?.rows.length ?? 0} nhân viên · ngày làm việc / vắng tính theo ca của từng người · tổng công = công + OT x2
+        </span>
         <Button
           size="sm"
           className="ml-auto"
@@ -483,7 +506,8 @@ function SummaryTab({ month, data, loading }: { month: string; data?: Attendance
               <th className="!text-right">Về sớm</th>
               <th className="!text-right">Thiếu check-out</th>
               <th className="!text-right">Giờ làm</th>
-              <th className="!text-right">Công</th>
+              <th className="!text-right">OT (x2)</th>
+              <th className="!text-right">Tổng công</th>
             </tr>
           </thead>
           <tbody>
@@ -512,9 +536,24 @@ function SummaryTab({ month, data, loading }: { month: string; data?: Attendance
                 </td>
                 <td className="text-right tabular-nums">{r.missing_checkout_count}</td>
                 <td className="text-right tabular-nums">{fmtMinutes(r.worked_minutes)}</td>
+                <td className="text-right tabular-nums">
+                  {r.ot_credit > 0 ? (
+                    <>
+                      +{fmtCredit(r.ot_credit)}
+                      <span className="block text-xs text-ink-3">{fmtMinutes(r.ot_minutes)}</span>
+                    </>
+                  ) : (
+                    <span className="text-ink-3">—</span>
+                  )}
+                </td>
                 <td className="text-right font-semibold tabular-nums">
-                  {fmtCredit(r.credit)}
+                  {fmtCredit(r.total_credit)}
                   <span className="font-normal text-ink-3">/{fmtCredit(r.expected_credit)}</span>
+                  {r.ot_credit > 0 && (
+                    <span className="block text-xs font-normal whitespace-nowrap text-ink-3">
+                      {fmtCredit(r.credit)} + OT {fmtCredit(r.ot_credit)}
+                    </span>
+                  )}
                 </td>
               </tr>
             ))}
@@ -522,6 +561,218 @@ function SummaryTab({ month, data, loading }: { month: string; data?: Attendance
         </Table>
       )}
     </>
+  );
+}
+
+// ---------------------------------------------------------------- Đăng ký OT
+
+function usePendingOtCount(enabled: boolean) {
+  return useQuery({
+    queryKey: ["attendance", "ot", "pending-count"],
+    queryFn: async () =>
+      (await api.get<Page<AttendanceOtRequest>>("/attendance/ot-requests", { params: { status: "pending", size: 1 } }))
+        .data.total,
+    enabled,
+  });
+}
+
+function OtTab({ month, users, manage }: { month: string; users: UserBrief[]; manage: boolean }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [status, setStatus] = useState<AttendanceOtStatus | "">("pending");
+  const [userId, setUserId] = useState("");
+  const [page, setPage] = useState(1);
+  const [rejecting, setRejecting] = useState<AttendanceOtRequest | null>(null);
+  // Đơn chờ duyệt: hiện mọi tháng (có thể đăng ký trước cho tháng sau); trạng thái khác lọc theo tháng đang chọn
+  const params = clean({ status, user_id: userId, month: status === "pending" ? "" : month, page, size: 50 });
+  const requests = useQuery({
+    queryKey: ["attendance", "ot", "list", params],
+    queryFn: async () => (await api.get<Page<AttendanceOtRequest>>("/attendance/ot-requests", { params })).data,
+    placeholderData: keepPreviousData,
+  });
+  const approve = useMutation({
+    mutationFn: (id: number) => api.post(`/attendance/ot-requests/${id}/approve`, {}),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["attendance"] });
+      toast.success("Đã duyệt OT");
+    },
+    onError: toast.error,
+  });
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
+        <Select
+          aria-label="Trạng thái"
+          className="w-40"
+          value={status}
+          onChange={(e) => {
+            setStatus(e.target.value as AttendanceOtStatus | "");
+            setPage(1);
+          }}
+        >
+          <option value="">Mọi trạng thái</option>
+          {Object.entries(OT_STATUS).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v.label}
+            </option>
+          ))}
+        </Select>
+        <Select
+          aria-label="Nhân viên"
+          className="w-56"
+          value={userId}
+          onChange={(e) => {
+            setUserId(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="">Tất cả nhân viên</option>
+          {users.map((u) => (
+            <option key={u.id} value={u.id}>
+              {u.full_name}
+            </option>
+          ))}
+        </Select>
+        <p className="text-[13px] text-ink-3">
+          {status === "pending"
+            ? "Đơn chờ duyệt của mọi tháng"
+            : `Tháng ${format(parseISO(`${month}-01`), "MM/yyyy")}`}{" "}
+          · công OT = giờ có mặt trong khung / 8 × 2
+        </p>
+      </div>
+      {requests.isPending ? (
+        <Spinner />
+      ) : !requests.data?.items.length ? (
+        <Empty
+          title={status === "pending" ? "Không có đơn OT nào chờ duyệt" : "Không có đơn OT"}
+          description="Nhân viên đăng ký OT ở trang Chấm công của tôi."
+        />
+      ) : (
+        <>
+          <Table>
+            <thead>
+              <tr>
+                <th>Ngày</th>
+                <th>Nhân viên</th>
+                <th>Khung giờ</th>
+                <th>Công OT</th>
+                <th>Việc làm thêm</th>
+                <th>Trạng thái</th>
+                {manage && <th className="w-40" />}
+              </tr>
+            </thead>
+            <tbody>
+              {requests.data.items.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <DayLabel date={r.work_date} />
+                  </td>
+                  <td>
+                    <UserChip id={r.user_id} name={r.user?.full_name} />
+                  </td>
+                  <td className="whitespace-nowrap tabular-nums">{fmtOtWindow(r)}</td>
+                  <td className="whitespace-nowrap tabular-nums">
+                    {r.ot_credit !== null && r.ot_credit !== undefined ? (
+                      <>
+                        <span className="font-semibold">+{fmtCredit(r.ot_credit)}</span>
+                        <span className="block text-xs text-ink-3">
+                          {fmtMinutes(r.ot_minutes)} / dự kiến +{fmtCredit(r.planned_credit)}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-ink-2">dự kiến +{fmtCredit(r.planned_credit)}</span>
+                    )}
+                  </td>
+                  <td className="max-w-80 min-w-48 text-ink-2">{r.reason}</td>
+                  <td>
+                    <OtStatusBadge status={r.status} />
+                    {r.reviewer && (
+                      <span className="mt-0.5 block text-xs text-ink-3">
+                        {r.reviewer.full_name}
+                        {r.review_note && `: ${r.review_note}`}
+                      </span>
+                    )}
+                  </td>
+                  {manage && (
+                    <td>
+                      <div className="flex justify-end gap-1">
+                        {r.status === "pending" && (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            icon={<Check className="size-4" />}
+                            loading={approve.isPending && approve.variables === r.id}
+                            onClick={() => approve.mutate(r.id)}
+                          >
+                            Duyệt
+                          </Button>
+                        )}
+                        {(r.status === "pending" || r.status === "approved") && (
+                          <Button size="sm" variant="ghost" onClick={() => setRejecting(r)}>
+                            {r.status === "pending" ? "Từ chối" : "Thu hồi"}
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+          <Pagination page={page} size={50} total={requests.data.total} onChange={setPage} />
+        </>
+      )}
+      {rejecting && <OtRejectModal request={rejecting} onClose={() => setRejecting(null)} />}
+    </>
+  );
+}
+
+function OtRejectModal({ request, onClose }: { request: AttendanceOtRequest; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [note, setNote] = useState("");
+  const revoke = request.status === "approved";
+  const save = useMutation({
+    mutationFn: () => api.post(`/attendance/ot-requests/${request.id}/reject`, { note: note.trim() }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["attendance"] });
+      toast.success(revoke ? "Đã thu hồi OT" : "Đã từ chối OT");
+      onClose();
+    },
+    onError: toast.error,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="sm"
+      title={`${revoke ? "Thu hồi" : "Từ chối"} OT · ${request.user?.full_name ?? ""}`}
+      description={`${format(parseISO(request.work_date), "EEEE dd/MM/yyyy", { locale: vi })} · ${fmtOtWindow(request)}${
+        revoke ? " · công OT của ngày này về 0" : ""
+      }`}
+      footer={
+        <>
+          <Button onClick={onClose}>Huỷ</Button>
+          <Button variant="danger" loading={save.isPending} disabled={note.trim().length < 3} onClick={() => save.mutate()}>
+            {revoke ? "Thu hồi" : "Từ chối"}
+          </Button>
+        </>
+      }
+    >
+      <Field label="Lý do" required hint="Nhân viên thấy lý do này ở đơn OT của mình">
+        {(id) => (
+          <Textarea
+            id={id}
+            rows={3}
+            value={note}
+            placeholder="VD: Dự án chưa cần làm thêm cuối tuần này"
+            onChange={(e) => setNote(e.target.value)}
+          />
+        )}
+      </Field>
+    </Modal>
   );
 }
 

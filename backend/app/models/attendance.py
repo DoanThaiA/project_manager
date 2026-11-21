@@ -92,10 +92,30 @@ class AttendanceRecord(TimestampMixin, Base):
     early_leave_minutes: Mapped[int] = mapped_column(Integer, default=0)
     worked_minutes: Mapped[int | None] = mapped_column(Integer)
     credit: Mapped[Decimal] = mapped_column(Numeric(3, 2), default=Decimal(0))  # số công của bản ghi
+    ot_minutes: Mapped[int] = mapped_column(Integer, default=0)  # phút có mặt trong khung OT đã duyệt
+    ot_credit: Mapped[Decimal] = mapped_column(Numeric(4, 2), default=Decimal(0))  # công OT (đã nhân hệ số)
     source: Mapped[str] = mapped_column(String(10), default="web")  # web | admin
     note: Mapped[str | None] = mapped_column(Text)
     adjusted_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     adjusted_reason: Mapped[str | None] = mapped_column(Text)
+
+
+class AttendanceOtRequest(TimestampMixin, Base):
+    """Đăng ký làm thêm giờ chiều T7 / chủ nhật; chỉ đơn đã duyệt mới được tính công OT."""
+
+    __tablename__ = "attendance_ot_requests"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"))
+    work_date: Mapped[date] = mapped_column(Date)
+    start_time: Mapped[time] = mapped_column(Time)
+    end_time: Mapped[time] = mapped_column(Time)
+    multiplier: Mapped[Decimal] = mapped_column(Numeric(3, 2), default=Decimal(2))  # x2 công
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(10), default="pending")  # pending | approved | rejected | cancelled
+    reviewed_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(Text)
 
 
 class AttendanceEvent(Base):

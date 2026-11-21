@@ -3,6 +3,7 @@ from app.models.attachment import Attachment
 from app.models.attendance import (
     AttendanceEvent,
     AttendanceNetwork,
+    AttendanceOtRequest,
     AttendanceRecord,
     AttendanceShift,
     AttendanceShiftDay,
@@ -27,6 +28,7 @@ __all__ = [
     "Attachment",
     "AttendanceEvent",
     "AttendanceNetwork",
+    "AttendanceOtRequest",
     "AttendanceRecord",
     "AttendanceShift",
     "AttendanceShiftDay",

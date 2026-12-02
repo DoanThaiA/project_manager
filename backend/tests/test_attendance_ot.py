@@ -316,3 +316,18 @@ async def test_admin_adds_weekend_record_with_or_without_ot(client, login):
         headers=admin,
     )
     assert own.status_code == 403
+
+
+def test_month_bonus_when_full_standard_is_23():
+    """Tháng kết thúc có đúng 23 công chuẩn (T2-T6 1 công, T7 0,5) -> +1 công chuẩn và +1 công chấm."""
+    from types import SimpleNamespace as NS
+
+    from app.api.v1.endpoints.attendance import _month_bonus
+
+    shift = NS(days=OFFICE.days)  # T2-T6 1 công, T7 0,5 công, CN nghỉ
+    nov_start, nov_end = date(2026, 11, 1), date(2026, 11, 30)
+    assert _month_bonus(shift, nov_start, nov_end, date(2026, 12, 2), date(2020, 1, 1)) == 1.0
+    # Tháng chưa kết thúc: không cộng
+    assert _month_bonus(shift, nov_start, nov_end, date(2026, 11, 15), date(2020, 1, 1)) == 0.0
+    # Tháng đủ 25 công chuẩn (tháng 12/2026): không cộng
+    assert _month_bonus(shift, date(2026, 12, 1), date(2026, 12, 31), date(2027, 1, 5), date(2020, 1, 1)) == 0.0

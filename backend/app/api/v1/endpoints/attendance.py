@@ -141,6 +141,24 @@ async def _record_out(db: AsyncSession, record: AttendanceRecord, today: date, s
     return (await _record_outs(db, [record], today, shifts, with_user=True))[0]
 
 
+# Tháng đủ 23 công chuẩn (đã kết thúc) được cộng 1 công chuẩn và 1 công chấm cho mỗi người
+MONTH_BONUS_STANDARD = 23
+MONTH_BONUS_CREDIT = 1.0
+
+
+def _month_bonus(shift: AttendanceShift, start: date, end: date, today: date, since: date) -> float:
+    """1 công nếu cả tháng (từ ngày vào làm) có đúng 23 công chuẩn theo ca của người đó; chỉ xét tháng đã kết thúc."""
+    if end > today:
+        return 0.0
+    standard = 0.0
+    day = max(start, since)
+    while day <= end:
+        if sched := schedule_of(shift, day):
+            standard += float(sched.credit)
+        day += timedelta(days=1)
+    return MONTH_BONUS_CREDIT if round(standard, 2) == MONTH_BONUS_STANDARD else 0.0
+
+
 def _tally(
     records: list[AttendanceRecord], start: date, end: date, today: date, since: date, shifts: Shifts, user: User
 ) -> dict:
@@ -158,6 +176,7 @@ def _tally(
         day += timedelta(days=1)
     absent = [d for d in work_days if d < today and d not in by_date]
     marks = [flags(r, today, shifts.of_record(r)) for r in records]
+    bonus = _month_bonus(shift, start, end, today, since)
     return {
         "work_days": len(work_days),
         "present_days": len(records),
@@ -171,11 +190,12 @@ def _tally(
         "absent_days": len(absent),
         "absent": set(absent),
         "worked_minutes": sum(r.worked_minutes or 0 for r in records),
-        "credit": float(sum(r.credit for r in records)),
+        "credit": float(sum(r.credit for r in records)) + bonus,
+        "bonus_credit": bonus,
         "ot_minutes": sum(r.ot_minutes for r in records),
         "ot_credit": float(sum(r.ot_credit for r in records)),
-        "total_credit": float(sum(r.credit + r.ot_credit for r in records)),
-        "expected_credit": expected_credit,
+        "total_credit": float(sum(r.credit + r.ot_credit for r in records)) + bonus,
+        "expected_credit": expected_credit + bonus,
     }
 
 

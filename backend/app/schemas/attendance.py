@@ -194,7 +194,8 @@ class MonthOut(BaseModel):
     missing_checkout_count: int
     absent_days: int
     worked_minutes: int
-    credit: float = Field(description="Số công thực tế (không gồm OT)")
+    credit: float = Field(description="Số công thực tế (không gồm OT, gồm công thưởng tháng đủ 23 công chuẩn)")
+    bonus_credit: float = Field(default=0, description="Công thưởng: tháng đủ 23 công chuẩn (đã gồm trong công)")
     ot_minutes: int = Field(description="Tổng số phút OT")
     ot_credit: float = Field(description="Tổng công OT (đã nhân hệ số x2)")
     total_credit: float = Field(description="Tổng công = công thực tế + công OT")
@@ -254,7 +255,8 @@ class SummaryRow(BaseModel):
     missing_checkout_count: int
     absent_days: int
     worked_minutes: int
-    credit: float = Field(description="Số công thực tế (không gồm OT)")
+    credit: float = Field(description="Số công thực tế (không gồm OT, gồm công thưởng tháng đủ 23 công chuẩn)")
+    bonus_credit: float = Field(default=0, description="Công thưởng: tháng đủ 23 công chuẩn (đã gồm trong công)")
     ot_minutes: int = Field(description="Tổng số phút OT")
     ot_credit: float = Field(description="Tổng công OT (đã nhân hệ số x2)")
     total_credit: float = Field(description="Tổng công = công thực tế + công OT")

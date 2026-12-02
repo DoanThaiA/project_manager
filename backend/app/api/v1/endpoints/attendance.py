@@ -3,7 +3,7 @@ Kèm đăng ký làm thêm giờ (OT) chiều T7 / chủ nhật: duyệt rồi m
 
 import csv
 import io
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Literal
 
@@ -685,6 +685,45 @@ def _check_times(record: AttendanceRecord) -> None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Giờ về phải sau giờ vào")
 
 
+async def _admin_ot(
+    db: AsyncSession,
+    admin: User,
+    user_id: int,
+    day: date,
+    start: time | None,
+    end: time | None,
+    reason: str,
+    shift: AttendanceShift,
+) -> AttendanceOtRequest | None:
+    """OT áp dụng khi quản lý thêm / sửa công. Không nhập khung OT: dùng đơn OT đã duyệt của ngày đó (nếu có),
+    ngày T7 / CN không có OT thì không có công OT. Có khung OT (chỉ T7 / CN): ghi nhận OT đã duyệt luôn (x2 công),
+    sửa đơn đang chờ / đã duyệt của ngày đó hoặc tạo đơn mới."""
+    if start is None or end is None:
+        return await approved_ot(db, user_id, day)
+    if user_id == admin.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Không tự ghi nhận OT cho chính mình")
+    if error := ot_error(day, start, end, shift):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, error)
+    ot = await db.scalar(
+        select(AttendanceOtRequest)
+        .where(
+            AttendanceOtRequest.user_id == user_id,
+            AttendanceOtRequest.work_date == day,
+            AttendanceOtRequest.status.in_(("pending", "approved")),
+        )
+        .with_for_update()
+    )
+    if ot is None:
+        ot = AttendanceOtRequest(user_id=user_id, work_date=day, multiplier=OT_MULTIPLIER, reason=reason)
+        db.add(ot)
+    ot.start_time, ot.end_time = start, end
+    if ot.status != "approved" or ot.reviewed_by is None:
+        ot.reviewed_at = await _db_now(db)
+    ot.status, ot.reviewed_by = "approved", admin.id
+    ot.review_note = f"Quản lý ghi nhận khi chỉnh công: {reason}"
+    return ot
+
+
 @router.post(
     "/records",
     response_model=RecordOut,
@@ -717,7 +756,10 @@ async def create_record(
         adjusted_reason=body.adjusted_reason,
     )
     _check_times(record)
-    recompute(record, shift, await approved_ot(db, body.user_id, body.work_date))
+    ot = await _admin_ot(
+        db, admin, body.user_id, body.work_date, body.ot_start_time, body.ot_end_time, body.adjusted_reason, shift
+    )
+    recompute(record, shift, ot)
     db.add(record)
     await db.commit()
     return await _record_out(db, record, today, shifts)
@@ -744,7 +786,10 @@ async def update_record(
     shifts = await load_shifts(db)
     shift = _shift_by_id(shifts, body.shift_id) if body.shift_id else shifts.of_record(record)
     _check_times(record)
-    recompute(record, shift, await approved_ot(db, record.user_id, record.work_date))
+    ot = await _admin_ot(
+        db, admin, record.user_id, record.work_date, body.ot_start_time, body.ot_end_time, body.adjusted_reason, shift
+    )
+    recompute(record, shift, ot)
     await db.commit()
     return await _record_out(db, record, work_date_of(await _db_now(db)), shifts)
 

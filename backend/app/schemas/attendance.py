@@ -209,6 +209,17 @@ class RecordCreate(BaseModel):
     shift_id: int | None = Field(default=None, description="Bỏ trống = ca hiện tại của nhân viên")
     note: str | None = Field(default=None, max_length=500)
     adjusted_reason: Reason
+    ot_start_time: time | None = Field(
+        default=None,
+        description="T7 / CN: giờ bắt đầu OT. Có thì ghi nhận OT đã duyệt (x2 công); bỏ trống = không thêm OT",
+    )
+    ot_end_time: time | None = Field(default=None, description="Giờ kết thúc OT")
+
+    @model_validator(mode="after")
+    def _check_ot(self):
+        if (self.ot_start_time is None) != (self.ot_end_time is None):
+            raise ValueError("Nhập đủ giờ bắt đầu và kết thúc OT, hoặc bỏ trống cả hai")
+        return self
 
 
 class RecordUpdate(BaseModel):
@@ -217,6 +228,17 @@ class RecordUpdate(BaseModel):
     shift_id: int | None = Field(default=None, description="Đổi ca áp dụng cho ngày này")
     note: str | None = Field(default=None, max_length=500)
     adjusted_reason: Reason
+    ot_start_time: time | None = Field(
+        default=None,
+        description="T7 / CN: giờ bắt đầu OT. Có thì ghi nhận OT đã duyệt (x2 công); bỏ trống = không thêm OT",
+    )
+    ot_end_time: time | None = Field(default=None, description="Giờ kết thúc OT")
+
+    @model_validator(mode="after")
+    def _check_ot(self):
+        if (self.ot_start_time is None) != (self.ot_end_time is None):
+            raise ValueError("Nhập đủ giờ bắt đầu và kết thúc OT, hoặc bỏ trống cả hai")
+        return self
 
 
 class SummaryRow(BaseModel):

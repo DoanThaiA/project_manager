@@ -233,3 +233,86 @@ async def test_cancel_and_self_approval(client, login, ids):
     own = await client.post("/attendance/ot-requests", json=body, headers=admin)
     assert own.status_code == 201, own.text
     assert (await client.post(f"/attendance/ot-requests/{own.json()['id']}/approve", headers=admin)).status_code == 403
+
+
+async def test_admin_adds_weekend_record_with_or_without_ot(client, login):
+    """Quản lý thêm công T7 / CN: có khung OT -> OT đã duyệt, x2 công; không có -> không được công OT."""
+    admin = await login("admin")
+    uid = (await client.get("/auth/me", headers=await login("qa.dung"))).json()["id"]
+    sat, sun, _ = _weekend_dates(work_date_of(datetime.now(VN_TZ)))
+    sat, sun = sat - timedelta(days=7), sun - timedelta(days=7)
+    base = {"user_id": uid, "adjusted_reason": "Làm cuối tuần, quên chấm"}
+
+    # CN không OT: không được công
+    no_ot = await client.post(
+        "/attendance/records",
+        json={**base, "work_date": sun.isoformat(), "check_in_time": "08:00", "check_out_time": "17:30"},
+        headers=admin,
+    )
+    assert no_ot.status_code == 201, no_ot.text
+    assert (no_ot.json()["credit"], no_ot.json()["ot_credit"]) == (0, 0)
+
+    # Sửa lại, ghi nhận OT cả ngày CN: x2 -> 2 công, có đơn OT đã duyệt
+    fixed = await client.patch(
+        f"/attendance/records/{no_ot.json()['id']}",
+        json={"adjusted_reason": "Có OT triển khai", "ot_start_time": "08:00", "ot_end_time": "17:30"},
+        headers=admin,
+    )
+    assert fixed.status_code == 200, fixed.text
+    assert (fixed.json()["ot_minutes"], fixed.json()["ot_credit"]) == (480, 2)
+    reqs = (await client.get("/attendance/ot-requests", params={"user_id": uid}, headers=admin)).json()["items"]
+    sun_req = next(r for r in reqs if r["work_date"] == sun.isoformat())
+    assert (sun_req["status"], sun_req["reviewer"]["username"]) == ("approved", "admin")
+
+    # T7 kèm OT chiều ngay khi thêm: 0,5 công buổi sáng theo ca + OT 1
+    with_ot = await client.post(
+        "/attendance/records",
+        json={
+            **base,
+            "work_date": sat.isoformat(),
+            "check_in_time": "08:00",
+            "check_out_time": "17:30",
+            "ot_start_time": "13:30",
+            "ot_end_time": "17:30",
+        },
+        headers=admin,
+    )
+    assert with_ot.status_code == 201, with_ot.text
+    assert (with_ot.json()["credit"], with_ot.json()["ot_credit"]) == (0.5, 1)
+
+    # Khung OT sai (trùng giờ làm T7, ngày thường, thiếu giờ kết thúc) -> 422; không tự ghi OT cho mình
+    for bad in (
+        {"ot_start_time": "10:00", "ot_end_time": "17:30"},
+        {"ot_start_time": "13:30"},
+    ):
+        resp = await client.patch(
+            f"/attendance/records/{with_ot.json()['id']}", json={"adjusted_reason": "sai giờ", **bad}, headers=admin
+        )
+        assert resp.status_code == 422, bad
+    monday = sat - timedelta(days=5)
+    weekday = await client.post(
+        "/attendance/records",
+        json={
+            **base,
+            "work_date": monday.isoformat(),
+            "check_in_time": "08:00",
+            "ot_start_time": "18:00",
+            "ot_end_time": "20:00",
+        },
+        headers=admin,
+    )
+    assert weekday.status_code == 422
+    admin_id = (await client.get("/auth/me", headers=admin)).json()["id"]
+    own = await client.post(
+        "/attendance/records",
+        json={
+            **base,
+            "user_id": admin_id,
+            "work_date": sun.isoformat(),
+            "check_in_time": "08:00",
+            "ot_start_time": "08:00",
+            "ot_end_time": "12:00",
+        },
+        headers=admin,
+    )
+    assert own.status_code == 403

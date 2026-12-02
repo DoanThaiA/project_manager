@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { endOfMonth, format, parseISO } from "date-fns";
+import { endOfMonth, format, getISODay, parseISO } from "date-fns";
 import { vi } from "date-fns/locale";
 import { Check, Download, Pencil, Plus, Star, Trash2, Wifi } from "lucide-react";
 import { useState } from "react";
@@ -17,6 +17,8 @@ import {
   fmtOtWindow,
   fmtSchedule,
   fmtTime,
+  otCredit,
+  otPlannedMinutes,
 } from "@/components/attendance";
 import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
@@ -338,8 +340,29 @@ function RecordModal({
     shift_id: record ? String(record.shift_id) : "", // "" = ca hiện tại của nhân viên
     note: record?.note ?? "",
     adjusted_reason: "",
+    ot: false,
+    ot_start_time: "13:30",
+    ot_end_time: "17:30",
   });
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }));
+  // T7 / CN: có OT thì giờ trong khung OT được x2 công; không có OT thì không có công OT
+  const weekday = form.work_date ? getISODay(parseISO(form.work_date)) : 0;
+  const weekend = weekday === 6 || weekday === 7;
+  const withOt = weekend && form.ot;
+  const toggleOt = (on: boolean) =>
+    setForm((f) => ({
+      ...f,
+      ot: on,
+      ...(on && { ot_start_time: weekday === 7 ? "08:00" : "13:30", ot_end_time: "17:30" }),
+    }));
+  // Công OT theo giờ vào / về đang nhập (giống backend: phần giờ có mặt trong khung, trừ nghỉ trưa, x2)
+  const otMinutes =
+    withOt && form.check_out_time
+      ? otPlannedMinutes(
+          form.check_in_time > form.ot_start_time ? form.check_in_time : form.ot_start_time,
+          form.check_out_time < form.ot_end_time ? form.check_out_time : form.ot_end_time,
+        )
+      : 0;
 
   const save = useMutation({
     mutationFn: async () => {
@@ -349,6 +372,7 @@ function RecordModal({
         shift_id: form.shift_id ? Number(form.shift_id) : null,
         note: form.note || null,
         adjusted_reason: form.adjusted_reason.trim(),
+        ...(withOt && { ot_start_time: form.ot_start_time, ot_end_time: form.ot_end_time }),
       };
       if (editing) return api.patch(`/attendance/records/${record.id}`, times);
       return api.post("/attendance/records", { ...times, user_id: Number(form.user_id), work_date: form.work_date });
@@ -364,7 +388,8 @@ function RecordModal({
     form.check_in_time &&
     form.adjusted_reason.trim().length >= 3 &&
     (editing || (form.user_id && form.work_date)) &&
-    (!form.check_out_time || form.check_out_time >= form.check_in_time);
+    (!form.check_out_time || form.check_out_time >= form.check_in_time) &&
+    (!withOt || form.ot_start_time < form.ot_end_time);
 
   return (
     <Modal
@@ -432,6 +457,45 @@ function RecordModal({
             <Input id={id} type="time" value={form.check_out_time} onChange={(e) => set("check_out_time", e.target.value)} />
           )}
         </Field>
+        {weekend && (
+          <div className="rounded-lg border border-violet-200 bg-violet-50/60 p-3 sm:col-span-2">
+            <Checkbox
+              label={<span className="font-medium text-ink">Có OT ({weekday === 7 ? "chủ nhật" : "chiều thứ 7"}) · x2 công</span>}
+              checked={form.ot}
+              onChange={(e) => toggleOt(e.target.checked)}
+            />
+            {form.ot ? (
+              <>
+                <div className="mt-3 grid grid-cols-2 gap-3">
+                  <Field label="OT từ" required>
+                    {(id) => (
+                      <Input id={id} type="time" value={form.ot_start_time} onChange={(e) => set("ot_start_time", e.target.value)} />
+                    )}
+                  </Field>
+                  <Field label="OT đến" required>
+                    {(id) => (
+                      <Input id={id} type="time" value={form.ot_end_time} onChange={(e) => set("ot_end_time", e.target.value)} />
+                    )}
+                  </Field>
+                </div>
+                <p className="mt-2 text-xs text-violet-900">
+                  {form.check_out_time
+                    ? `Theo giờ vào / về: OT ${fmtMinutes(otMinutes)} × 2 = +${fmtCredit(otCredit(otMinutes))} công. `
+                    : "Chưa có giờ về: công OT = 0 cho tới khi nhập giờ về. "}
+                  Ghi nhận luôn là OT đã duyệt.
+                </p>
+              </>
+            ) : (
+              <p className="mt-1 text-xs text-ink-3">
+                {editing && record.ot_credit > 0
+                  ? `Ngày này đã có OT được duyệt (+${fmtCredit(record.ot_credit)} công), vẫn giữ nguyên.`
+                  : weekday === 7
+                    ? "Không có OT: chủ nhật không được công."
+                    : "Không có OT: chỉ tính công buổi sáng theo ca, giờ làm buổi chiều không được công."}
+              </p>
+            )}
+          </div>
+        )}
         <Field label="Ghi chú" className="sm:col-span-2">
           {(id) => <Input id={id} value={form.note} onChange={(e) => set("note", e.target.value)} />}
         </Field>

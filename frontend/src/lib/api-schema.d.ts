@@ -3646,6 +3646,16 @@ export interface components {
              * @description Lý do thêm / sửa công (bắt buộc)
              */
             adjusted_reason: string;
+            /**
+             * Ot Start Time
+             * @description T7 / CN: giờ bắt đầu OT. Có thì ghi nhận OT đã duyệt (x2 công); bỏ trống = không thêm OT
+             */
+            ot_start_time?: string | null;
+            /**
+             * Ot End Time
+             * @description Giờ kết thúc OT
+             */
+            ot_end_time?: string | null;
         };
         /** RecordOut */
         RecordOut: {
@@ -3741,6 +3751,16 @@ export interface components {
              * @description Lý do thêm / sửa công (bắt buộc)
              */
             adjusted_reason: string;
+            /**
+             * Ot Start Time
+             * @description T7 / CN: giờ bắt đầu OT. Có thì ghi nhận OT đã duyệt (x2 công); bỏ trống = không thêm OT
+             */
+            ot_start_time?: string | null;
+            /**
+             * Ot End Time
+             * @description Giờ kết thúc OT
+             */
+            ot_end_time?: string | null;
         };
         /** RequirementCreate */
         RequirementCreate: {
